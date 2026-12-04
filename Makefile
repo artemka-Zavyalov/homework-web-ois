@@ -29,4 +29,3 @@ exec:
 pull:
 	docker compose pull
 
-
