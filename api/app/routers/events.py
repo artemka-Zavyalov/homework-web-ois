@@ -8,8 +8,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import SessionDep, violated_constraint
-from app.models import Club, Event, Room
 from app.schemas import ErrorResponse, EventCreate, EventPage, EventRead, EventUpdate
+from app.models import Club, Event, Registration, Room
 
 router = APIRouter(prefix="/api/events", tags=["Мероприятия"])
 
@@ -154,4 +154,47 @@ def update_event(event_id: int, payload: EventUpdate, session: SessionDep):
 )
 def delete_event(event_id: int, session: SessionDep):
     session.delete(get_event_or_404(session, event_id))
+    session.commit()
+
+
+@router.delete(
+    "/{event_id}/registrations/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={**NOT_FOUND, **CONFLICT},
+    summary="Отменить запись на мероприятие",
+)
+def cancel_registration(event_id: int, user_id: int, session: SessionDep):
+    """Отменяет активную запись (BR-5). Строка не удаляется, статус меняется на 'cancelled'."""
+    # 1. Если нет мероприятия — вернёт 404 ("Мероприятие не найдено")
+    event = get_event_or_404(session, event_id)
+
+    # 2. Ищем активную запись с блокировкой строки (FOR UPDATE)
+    query = (
+        select(Registration)
+        .where(
+            Registration.event_id == event_id,
+            Registration.user_id == user_id,
+            Registration.status == "active",
+        )
+        .with_for_update()
+    )
+    registration = session.scalar(query)
+
+    # Если записи нет или она уже отменена — 404
+    if registration is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            "Активная запись не найдена или уже отменена",
+        )
+
+    # 3. Если мероприятие уже началось — 409
+    now = datetime.now(event.starts_at.tzinfo) if event.starts_at.tzinfo else datetime.now(timezone.utc)
+    if event.starts_at <= now:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Нельзя отменить запись: мероприятие уже началось",
+        )
+
+    # 4. Переводим статус в 'cancelled' (строка остаётся в БД)
+    registration.status = "cancelled"
     session.commit()

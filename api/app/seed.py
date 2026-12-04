@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.db import SessionLocal
-from app.models import Club, Event, Registration, Room, User
+from app.models import Club, Event, Registration, Room, Tag, User
 
 TOMSK = timezone(timedelta(hours=7))
 
@@ -42,6 +42,22 @@ def main() -> None:
             description="Лекция выпускника о поисковых системах",
             starts_at=nov(20, 18), ends_at=nov(20, 20), capacity=40, status="published",
         )
+
+        # --- СОЗДАЕМ ТЕГИ ---
+        tag_lecture = Tag(name="лекция")
+        tag_it = Tag(name="IT")
+        tag_tournament = Tag(name="турнир")
+        tag_cinema = Tag(name="кино")
+        session.add_all([tag_lecture, tag_it, tag_tournament, tag_cinema])
+
+        # --- ПРИВЯЗЫВАЕМ ТЕГИ К МЕРОПРИЯТИЯМ (параметр tags) ---
+        yandex = Event(
+            club=it_club, room=r214, author=irina, title="Как устроен поиск Яндекса",
+            description="Лекция выпускника о поисковых системах",
+            starts_at=nov(20, 18), ends_at=nov(20, 20), capacity=40, status="published",
+            tags=[tag_lecture, tag_it],
+        )
+
         tournament = Event(
             club=chess, room=r101, author=gleb, title="Турнир по шахматам",
             description="Блиц, контроль 5+3",
