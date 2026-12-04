@@ -1,10 +1,9 @@
-import logging
 import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI
-from sqladmin import Admin, ModelView, action
-from sqladmin.audit import LoggingAuditBackend
+from sqladmin import Admin, ModelView, Flash, action
+from sqladmin.audit import AuditBackend, AuditEntry
 from sqladmin.authentication import AuthenticationBackend, get_current_user_id
 from sqlalchemy import func, select
 from starlette.requests import Request
@@ -12,7 +11,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
-from app.models import AuthSession, Club, Event, Registration, Room, User
+from app.models import AuditLog, AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-not-a-secret")
@@ -26,9 +25,20 @@ STATUSES = [
 ]
 ROLES = [("student", "студент"), ("organizer", "организатор"), ("admin", "администратор")]
 
-audit_log = logging.getLogger("sqladmin.audit")
-audit_log.setLevel(logging.INFO)
-audit_log.addHandler(logging.StreamHandler())
+
+class DatabaseAuditBackend(AuditBackend):
+    async def log(self, entry: AuditEntry, request: Request) -> None:
+        user_id = get_current_user_id(request)
+        with SessionLocal() as session:
+            log_item = AuditLog(
+                user_id=int(user_id) if user_id is not None else None,
+                action=entry.action,
+                identity=entry.identity,
+                object_id=str(entry.pk),
+                changes=entry.changes if isinstance(entry.changes, dict) else {},
+            )
+            session.add(log_item)
+            session.commit()
 
 
 class AdminAuth(AuthenticationBackend):
@@ -110,16 +120,32 @@ class EventAdmin(ModelView, model=Event):
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
+        user_id = get_current_user_id(request)
+
         with SessionLocal() as session:
             for pk in pks:
                 event = session.get(Event, int(pk))
                 if event is not None and event.status == "pending":
+                    # Если отклоняем — проверяем, что причина заполнена
+                    if new_status == "rejected" and not (event.reject_reason and event.reject_reason.strip()):
+                        Flash.error(request, f"Нельзя отклонить «{event.title}»: не заполнена причина отклонения")
+                        continue
+
+                    old_status = event.status
                     event.status = new_status
-                    audit_log.info(
-                        "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
+
+                    # Напрямую сохраняем запись в audit_log в той же транзакции
+                    log_item = AuditLog(
+                        user_id=int(user_id) if user_id is not None else None,
+                        action=new_status,
+                        identity=self.identity,
+                        object_id=str(event.id),
+                        changes={"status": [old_status, new_status]},
                     )
+                    session.add(log_item)
+
             session.commit()
+
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
@@ -169,14 +195,47 @@ class RegistrationAdmin(ModelView, model=Registration):
     column_list = [Registration.id, Registration.event, Registration.user, Registration.status, Registration.created_at]
 
 
+class AuditLogAdmin(ModelView, model=AuditLog):
+    name = "Журнал"
+    name_plural = "Журнал действий"
+    icon = "fa-solid fa-clock-rotate-left"
+    can_create = False
+    can_edit = False
+    can_delete = False
+    column_list = [
+        AuditLog.id,
+        AuditLog.created_at,
+        AuditLog.user,
+        AuditLog.action,
+        AuditLog.identity,
+        AuditLog.object_id,
+        AuditLog.changes,
+    ]
+    column_sortable_list = [AuditLog.id, AuditLog.created_at, AuditLog.action, AuditLog.identity]
+    column_default_sort = [(AuditLog.created_at, True)]  # новые сверху
+    column_formatters = {
+        AuditLog.created_at: lambda m, _: m.created_at.astimezone(TOMSK).strftime("%d.%m.%Y %H:%M:%S")
+        if m.created_at else "",
+    }
+    column_labels = {
+        AuditLog.created_at: "Время",
+        AuditLog.user: "Администратор",
+        AuditLog.action: "Действие",
+        AuditLog.identity: "Раздел",
+        AuditLog.object_id: "ID объекта",
+        AuditLog.changes: "Изменения",
+    }
+
+
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(
         app,
         engine,
         title="WEB-ОИС: администрирование",
         authentication_backend=AdminAuth(secret_key=SECRET_KEY),
-        audit_backend=LoggingAuditBackend(),
+        audit_backend=DatabaseAuditBackend(),
     )
-    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin):
+
+    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin, AuditLogAdmin):
         admin.add_view(view)
     return admin

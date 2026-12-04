@@ -6,8 +6,10 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import CurrentUser, ensure_can_manage
 from app.db import SessionDep, violated_constraint
-from app.models import Event, Registration, User
-from app.schemas import ErrorResponse, Participant, RegistrationRead
+from app.models import Event, Registration, User, Room
+from app.schemas import ErrorResponse, Participant, RegistrationRead, MyRegistration
+
+me_router = APIRouter(prefix="/api/me", tags=["Мой профиль"])
 
 router = APIRouter(prefix="/api/events/{event_id}/registrations", tags=["Записи"])
 
@@ -82,3 +84,71 @@ def list_participants(event_id: int, user: CurrentUser, session: SessionDep):
         {"user_id": u.id, "full_name": u.full_name, "email": u.email, "created_at": r.created_at}
         for r, u in rows
     ]
+
+
+@router.delete(
+    "/me",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **UNAUTHORIZED,
+        **NOT_FOUND,
+        409: {"model": ErrorResponse, "description": "Мероприятие уже началось (BR-5)"},
+    },
+    summary="Отменить свою запись на мероприятие",
+)
+def cancel_registration(event_id: int, user: CurrentUser, session: SessionDep):
+    """BR-5: отменяет запись текущего пользователя, status = 'cancelled'."""
+    # 1. Проверяем, существует ли мероприятие
+    event = session.get(Event, event_id)
+    if event is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
+
+    # 2. Ищем активную запись текущего пользователя с блокировкой FOR UPDATE
+    query = (
+        select(Registration)
+        .where(
+            Registration.event_id == event_id,
+            Registration.user_id == user.id,
+            Registration.status == "active",
+        )
+        .with_for_update()
+    )
+    registration = session.scalar(query)
+
+    if registration is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Активная запись не найдена или уже отменена")
+
+    # 3. Проверяем, не началось ли мероприятие
+    if event.starts_at <= datetime.now(timezone.utc):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Мероприятие уже началось")
+
+    # 4. Переводим в cancelled (строка не удаляется)
+    registration.status = "cancelled"
+    session.commit()
+
+
+@me_router.get(
+    "/registrations",
+    response_model=list[MyRegistration],
+    responses=UNAUTHORIZED,
+    summary="Мои активные записи",
+)
+def get_my_registrations(user: CurrentUser, session: SessionDep):
+    """Возвращает активные записи текущего пользователя (строго 1 SQL-запрос без N+1)."""
+    query = (
+        select(
+            Event.id.label("event_id"),
+            Event.title.label("title"),
+            Event.starts_at.label("starts_at"),
+            Room.name.label("room"),
+        )
+        .select_from(Registration)
+        .join(Event, Registration.event_id == Event.id)
+        .join(Room, Event.room_id == Room.id)
+        .where(
+            Registration.user_id == user.id,
+            Registration.status == "active",
+        )
+        .order_by(Event.starts_at.asc())
+    )
+    return session.execute(query).mappings().all()

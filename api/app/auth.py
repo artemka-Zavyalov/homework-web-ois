@@ -8,6 +8,7 @@ from app.db import SessionDep
 from app.models import User, AuthSession, Club
 from app.security import SESSION_COOKIE, token_digest
 
+
 def get_current_user(request: Request, session: SessionDep) -> User:
     token = request.cookies.get(SESSION_COOKIE)
     if token:
@@ -19,7 +20,9 @@ def get_current_user(request: Request, session: SessionDep) -> User:
             return auth.user
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Нужно войти в систему")
 
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
 
 def ensure_can_manage(user: User, club: Club) -> None:
     if user.role == "admin":
