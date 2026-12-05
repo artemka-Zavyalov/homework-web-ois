@@ -6,7 +6,12 @@ defineProps<{ event: EventItem }>()
 
 <template>
   <article class="card">
-    <p class="card__club">{{ event.club?.name }}</p>
+    <p class="card__club">
+      <NuxtLink v-if="event.club?.slug" :to="`/clubs/${event.club.slug}`">
+        {{ event.club.name }}
+      </NuxtLink>
+      <span v-else>{{ event.club?.name }}</span>
+    </p>
     <h2 class="card__title">
       <NuxtLink :to="`/events/${event.id}`">{{ event.title }}</NuxtLink>
     </h2>
