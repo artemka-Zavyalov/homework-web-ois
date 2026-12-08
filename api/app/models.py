@@ -141,8 +141,9 @@ class Registration(Base):
     event: Mapped[Event] = relationship()
     user: Mapped[User] = relationship()
 
+
 class AuthSession(Base):
-    __tablename__ = "sessions"
+    __tablename__ = "session"
 
     id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
     token_hash: Mapped[str] = mapped_column(unique=True)

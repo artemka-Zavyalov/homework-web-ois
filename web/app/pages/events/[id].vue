@@ -44,6 +44,33 @@ useSeoMeta({
   ogLocale: 'ru_RU',
   twitterCard: 'summary_large_image',
 })
+
+const liveStatus = useEventStatus(() => event.value?.id ?? Number(route.params.id), event.value?.status)
+const currentStatus = computed(() => liveStatus.value || event.value?.status)
+const viewersCount = ref<number | null>(null)
+
+let viewersSource: EventSource | null = null
+
+onMounted(() => {
+  const eventId = event.value?.id ?? Number(route.params.id)
+  if (!eventId || viewersSource) return
+
+  viewersSource = new EventSource(
+    `http://localhost:8000/api/live/events/${eventId}/viewers`,
+    { withCredentials: true }
+  )
+
+  viewersSource.addEventListener('viewers', (message) => {
+    const data = JSON.parse(message.data)
+    viewersCount.value = Number(data.count)
+  })
+})
+
+onBeforeUnmount(() => {
+  viewersSource?.close()
+  viewersSource = null
+})
+
 </script>
 
 <template>
@@ -61,8 +88,10 @@ useSeoMeta({
       <dd><SeatsLabel :event="event" show-capacity /></dd>
     </dl>
 
+    <p v-if="viewersCount !== null" class="viewers">Сейчас смотрят: {{ viewersCount }}</p>
+
     <p class="event__description">{{ event.description }}</p>
 
-    <RegisterButton v-if="event.status === 'published'" :event="event" @changed="refresh()" />
+    <RegisterButton v-if="currentStatus === 'published'" :event="event" @changed="refresh()" />
   </article>
 </template>
