@@ -6,12 +6,14 @@ from sqlalchemy.orm import Session
 
 from app.db import violated_constraint
 from app.errors import Conflict
-from app.repositories import CatalogRepository, EventRepository, RegistrationRepository
+from app.repositories import CatalogRepository, EventRepository, RegistrationRepository, UserRepository
 
 CONSTRAINT_MESSAGES = {
     "events_room_no_overlap": "Аудиторию только что заняли на это время",
     "registrations_one_active": "Вы уже записаны на это мероприятие",
+    "users_email_key": "Этот email уже зарегистрирован",
 }
+
 
 class UnitOfWork:
     def __init__(self, session: Session) -> None:
@@ -19,6 +21,7 @@ class UnitOfWork:
         self.catalog = CatalogRepository(session)
         self.events = EventRepository(session)
         self.registrations = RegistrationRepository(session)
+        self.users = UserRepository(session)
 
     def flush(self) -> None:
         with self._constraints():

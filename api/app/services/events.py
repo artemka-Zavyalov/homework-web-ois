@@ -1,11 +1,13 @@
 import logging
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone
 
 from pydantic import ValidationError
 
 from app.auth import can_manage, ensure_can_manage
-from app.errors import NotFound, Conflict, Invalid
-from app.models import Event, User, Club
+from app.errors import Conflict, Invalid, NotFound
+from app.live import notify_seats
+from app.models import Club, Event, User
 from app.schemas import EventCreate
 from app.uow import UnitOfWork
 
@@ -13,9 +15,15 @@ logger = logging.getLogger("app.events")
 
 TOMSK = timezone(timedelta(hours=7))
 
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class EventService:
-    def __init__(self, uow: UnitOfWork) -> None:
+    def __init__(self, uow: UnitOfWork, now: Callable[[], datetime] = utc_now) -> None:
         self.uow = uow
+        self.now = now
 
     def list_published(
             self, *, club_id: int | None, date_from: date | None, date_to: date | None, page: int, size: int
@@ -87,4 +95,25 @@ class EventService:
         if event is None:
             raise NotFound("Мероприятие не найдено")
         ensure_can_manage(user, event.club)
+        return event
+
+    def moderate(self, event_id: int, new_status: str) -> Event:
+        if new_status not in ("published", "rejected"):
+            raise Conflict(f"Недопустимый статус модерации: {new_status}")
+
+        event = self.uow.events.get(event_id)
+        if event is None:
+            raise NotFound("Мероприятие не найдено")
+
+        if event.status != "pending":
+            raise Conflict(
+                f"Модерация возможна только для мероприятий со статусом «pending», текущий статус: «{event.status}»")
+
+        if new_status == "published" and event.starts_at <= self.now():
+            raise Conflict("Нельзя опубликовать мероприятие, которое уже началось")
+
+        event.status = new_status
+        self.uow.flush()
+        notify_seats(self.uow.session, event_id)
+        self.uow.commit()
         return event

@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
+from app.errors import Conflict, NotFound
 from app.db import SessionLocal, engine
 from app.models import AuthSession, Club, Event, Registration, Room, User
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
@@ -123,15 +124,16 @@ class EventAdmin(ModelView, model=Event):
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
         with SessionLocal() as session:
+            service = EventService(UnitOfWork(session))
             for pk in pks:
-                event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
-                    event.status = new_status
+                try:
+                    service.moderate(int(pk), new_status)
                     audit_log.info(
                         "audit action=%s identity=event pk=%s user_id=%s",
                         new_status, pk, get_current_user_id(request),
                     )
-            session.commit()
+                except (NotFound, Conflict) as exc:
+                    audit_log.warning("Не удалось изменить статус мероприятия %s: %s", pk, exc)
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
