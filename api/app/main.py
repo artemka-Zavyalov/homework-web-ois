@@ -1,13 +1,16 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from app.live import hub
 from app.logs import RequestLogMiddleware, setup_logging
 from app.routers import auth, registrations, catalog, events, me, system, live
 from app.admin import setup_admin
 from app.settings import settings
+
+from starlette.responses import JSONResponse
 
 setup_logging(settings)
 
@@ -33,6 +36,13 @@ app = FastAPI(
     version="0.6.0",
     openapi_tags=TAGS,
 )
+
+error_log = logging.getLogger("app.error")
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    error_log.error("Необработанное исключение: %s", exc, exc_info=True)
+    return JSONResponse(status_code=500, content={"detail": "Внутренняя ошибка сервера"})
 
 app.add_middleware(RequestLogMiddleware)
 

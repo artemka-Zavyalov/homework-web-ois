@@ -35,18 +35,34 @@ def register(event_id: int, user: CurrentUser, session: SessionDep):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Мероприятие не найдено")
 
     if event.status != "published":
+        logger.info(
+            "Отказ в записи: мероприятие не опубликовано",
+            extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id, "reason": "not_published"},
+        )
         raise HTTPException(status.HTTP_409_CONFLICT, "Запись открыта только на опубликованные мероприятия")
+
     if event.starts_at <= datetime.now(timezone.utc):
+        logger.info(
+            "Отказ в записи: мероприятие уже началось",
+            extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id, "reason": "already_started"},
+        )
         raise HTTPException(status.HTTP_409_CONFLICT, "Мероприятие уже началось")
 
     active = select(func.count()).select_from(Registration).where(
         Registration.event_id == event_id, Registration.status == "active"
     )
     if session.scalar(active.where(Registration.user_id == user.id)):
+        logger.info(
+            "Отказ в записи: уже записан",
+            extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id, "reason": "already_registered"},
+        )
         raise HTTPException(status.HTTP_409_CONFLICT, "Вы уже записаны на это мероприятие")
+
     if session.scalar(active) >= event.capacity:
-        logger.info("Нет мест: мероприятие %s, пользователь %s", event_id, user.id,
-                    extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id})
+        logger.info(
+            "Отказ в записи: нет мест",
+            extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id, "reason": "no_seats"},
+        )
         raise HTTPException(status.HTTP_409_CONFLICT, "Свободных мест нет")
 
     registration = Registration(event_id=event_id, user_id=user.id)
@@ -57,8 +73,13 @@ def register(event_id: int, user: CurrentUser, session: SessionDep):
     except IntegrityError as exc:
         session.rollback()
         if violated_constraint(exc) == "registrations_one_active":
+            logger.info(
+                "Отказ в записи: уже записан (гонка)",
+                extra={"action": "register_rejected", "event_id": event_id, "user_id": user.id, "reason": "already_registered"},
+            )
             raise HTTPException(status.HTTP_409_CONFLICT, "Вы уже записаны на это мероприятие") from exc
         raise
+
     logger.info("Запись: мероприятие %s, пользователь %s", event_id, user.id,
                 extra={"action": "register", "event_id": event_id, "user_id": user.id})
     return registration

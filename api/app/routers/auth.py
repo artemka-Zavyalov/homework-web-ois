@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, status, HTTPException, Response, Request
 from sqlalchemy import select, func, delete
 from sqlalchemy.exc import IntegrityError
+import logging
 
 from app.auth import CurrentUser
 from app.schemas import ErrorResponse, UserRead, RegisterRequest, LoginRequest
@@ -16,6 +17,7 @@ from app.security import (
     SESSION_TTL, SESSION_COOKIE, COOKIE_SECURE
 )
 
+logger = logging.getLogger("app.auth")
 router = APIRouter(prefix="/api/auth", tags=["Вход"])
 
 UNAUTHORIZED = {401: {"model": ErrorResponse, "description": "Не выполнен вход"}}
@@ -54,8 +56,18 @@ def login(payload: LoginRequest, response: Response, session: SessionDep):
         select(User).where(func.lower(User.email) == payload.email.strip().lower())
     ).first()
     if not verify_password(user.password_hash if user else None, payload.password):
+        logger.warning(
+            "Неудачный вход: %s",
+            payload.email,
+            extra={"action": "login_failed", "email": payload.email},
+        )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный email или пароль")
     if not user.is_active:
+        logger.warning(
+            "Неудачный вход: пользователь %s заблокирован",
+            payload.email,
+            extra={"action": "login_failed", "email": payload.email},
+        )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Неверный email или пароль")
 
     token = new_session_token()
@@ -78,6 +90,7 @@ def login(payload: LoginRequest, response: Response, session: SessionDep):
     )
 
     return user
+
 
 @router.post(
     "/logout",

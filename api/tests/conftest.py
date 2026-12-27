@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 from app.db import engine, get_session
 from app.main import app
 from app.security import hash_password
-from app.models import User, Club, Event, Room
+from app.models import User, Club, Event, Room, Registration
 
 TEST_DB = make_url(engine.url)
 
@@ -99,5 +99,17 @@ def make_event(session, world):
         session.add(event)
         session.flush()
         return event
+
+    return make
+
+@pytest.fixture
+def make_registration(session, world, make_event):
+    def make(event: Event | None = None, user: User | None = None, status: str = "active") -> Registration:
+        ev = event or make_event()
+        u = user or world["anna"]
+        reg = Registration(event=ev, user=u, status=status)
+        session.add(reg)
+        session.flush()
+        return reg
 
     return make

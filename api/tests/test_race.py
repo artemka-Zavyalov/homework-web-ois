@@ -1,4 +1,5 @@
 import threading
+import pytest
 
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
@@ -10,6 +11,7 @@ from tests.conftest import PASSWORD, PASSWORD_HASH, in_days
 
 STUDENTS = 8
 
+@pytest.mark.slow
 def test_last_seat_goes_to_exactly_one():
     with SessionLocal() as db:
         club, room = Club(name="Гонка", slug="race"), Room(name="Гонка", building="Б", capacity=10)

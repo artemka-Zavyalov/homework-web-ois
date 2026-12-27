@@ -64,7 +64,13 @@ db-reset: db-drop migrate db-seed
 TEST_DB_URL := postgresql+psycopg://webois:webois@db:5432/webois_test
 
 test:
-	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api pytest $(a)
+	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api uv run pytest $(a)
+
+test-fast:
+	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api uv run pytest -m "not slow" $(a)
+
+cov:
+	docker compose exec -e DATABASE_URL=$(TEST_DB_URL) -e ENVIRONMENT=test api uv run pytest --cov=app --cov-report=term-missing $(a)
 
 # FRONT
 
