@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, delete
 from sqlalchemy.orm import Session, selectinload, with_expression
 
 from app.models import Club, Room, Registration, Event, User, OutboxMessage, FREE_SEATS
@@ -136,3 +136,65 @@ class OutboxRepository:
                 .with_for_update(skip_locked=True)
             )
         )
+
+
+class OutboxRepository:
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def add(self, *, kind: str, recipient: str, subject: str, body: str) -> None:
+        self.session.add(OutboxMessage(kind=kind, recipient=recipient, subject=subject, body=body))
+
+    def take_pending(self, limit: int, max_attempts: int, *, skip_locked: bool = True) -> list[OutboxMessage]:
+        query = (
+            select(OutboxMessage)
+            .where(OutboxMessage.sent_at.is_(None), OutboxMessage.attempts < max_attempts)
+            .order_by(OutboxMessage.id)
+            .limit(limit)
+        )
+        if skip_locked:
+            query = query.with_for_update(skip_locked=True)
+        else:
+            query = query.with_for_update()
+        return list(self.session.scalars(query))
+
+    def stats(self, max_attempts: int, now: datetime) -> dict:
+        pending = self.session.scalar(
+            select(func.count()).select_from(OutboxMessage).where(
+                OutboxMessage.sent_at.is_(None),
+                OutboxMessage.attempts < max_attempts,
+            )
+        ) or 0
+
+        exhausted = self.session.scalar(
+            select(func.count()).select_from(OutboxMessage).where(
+                OutboxMessage.sent_at.is_(None),
+                OutboxMessage.attempts >= max_attempts,
+            )
+        ) or 0
+
+        oldest_created_at = self.session.scalar(
+            select(func.min(OutboxMessage.created_at)).where(
+                OutboxMessage.sent_at.is_(None),
+                OutboxMessage.attempts < max_attempts,
+            )
+        )
+
+        oldest_age = None
+        if oldest_created_at is not None:
+            oldest_age = max(0.0, (now - oldest_created_at).total_seconds())
+
+        return {
+            "pending": pending,
+            "exhausted": exhausted,
+            "oldest_pending_age_seconds": oldest_age,
+        }
+
+    def delete_delivered_older_than(self, cutoff: datetime) -> int:
+        result = self.session.execute(
+            delete(OutboxMessage).where(
+                OutboxMessage.sent_at.is_not(None),
+                OutboxMessage.sent_at < cutoff,
+            )
+        )
+        return result.rowcount

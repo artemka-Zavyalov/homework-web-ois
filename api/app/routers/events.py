@@ -64,3 +64,13 @@ def update_event(event_id: int, payload: EventUpdate, user: CurrentUser, service
 )
 def delete_event(event_id: int, user: CurrentUser, service: EventServiceDep):
     service.delete(user, event_id)
+
+
+@router.post(
+    "/{event_id}/cancel",
+    response_model=EventRead,
+    responses={**NOT_FOUND, **CONFLICT, **FORBIDDEN},
+    summary="Отменить мероприятие",
+)
+def cancel_event(event_id: int, user: CurrentUser, service: EventServiceDep):
+    return service.cancel(user, event_id)

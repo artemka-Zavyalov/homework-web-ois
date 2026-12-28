@@ -1,5 +1,6 @@
 import pytest
-
+from sqlalchemy import select
+from app.models import OutboxMessage
 from tests.conftest import in_days
 
 def new_event(world, **fields) -> dict:
@@ -58,4 +59,92 @@ def test_unpublished_visible_only_to_own(client_for, world, make_event, who, cod
     event = make_event(status="pending")
     client = client_for(world[who] if who else None)
     assert client.get(f"/api/events/{event.id}").status_code == code
+
+
+def test_cancel_event_permissions(client_for, world, make_event):
+    event = make_event(club=world["it"], status="published")
+
+    # Анонимный пользователь -> 401
+    assert client_for(None).post(f"/api/events/{event.id}/cancel").status_code == 401
+
+    # Обычный студент -> 403
+    assert client_for(world["anna"]).post(f"/api/events/{event.id}/cancel").status_code == 403
+
+    # Организатор чужого клуба (Шахматы) -> 403
+    assert client_for(world["gleb"]).post(f"/api/events/{event.id}/cancel").status_code == 403
+
+    # Организатор своего клуба (IT) -> 200
+    res = client_for(world["irina"]).post(f"/api/events/{event.id}/cancel")
+    assert res.status_code == 200
+    assert res.json()["status"] == "cancelled"
+
+    # Администратор может отменить мероприятие в статусе pending
+    pending_event = make_event(club=world["chess"], status="pending")
+    res_admin = client_for(world["admin"]).post(f"/api/events/{pending_event.id}/cancel")
+    assert res_admin.status_code == 200
+    assert res_admin.json()["status"] == "cancelled"
+
+
+def test_cancel_event_sends_emails_only_to_active_participants(client_for, world, make_event, session):
+    event = make_event(club=world["it"], status="published")
+
+    # Анна записывается (активная запись)
+    res_anna = client_for(world["anna"]).post(f"/api/events/{event.id}/registrations")
+    assert res_anna.status_code == 201
+
+    # Борис записывается, затем отменяет запись (отмененная запись)
+    res_boris = client_for(world["boris"]).post(f"/api/events/{event.id}/registrations")
+    assert res_boris.status_code == 201
+    res_cancel_boris = client_for(world["boris"]).delete(f"/api/events/{event.id}/registrations/me")
+    assert res_cancel_boris.status_code == 204
+
+    # Организатор отменяет мероприятие
+    res = client_for(world["irina"]).post(f"/api/events/{event.id}/cancel")
+    assert res.status_code == 200
+
+    # Проверяем исходящие письма
+    messages = session.scalars(
+        select(OutboxMessage).where(OutboxMessage.kind == "event_cancelled")
+    ).all()
+
+    # Письмо должно быть ровно одно — только для Анны
+    assert len(messages) == 1
+    assert messages[0].recipient == world["anna"].email
+    assert "Мероприятие отменено" in messages[0].subject
+
+
+def test_cancel_event_conflict_on_repeat_or_started(client_for, world, make_event):
+    event = make_event(club=world["it"], status="published")
+
+    # Первая отмена успешна
+    assert client_for(world["irina"]).post(f"/api/events/{event.id}/cancel").status_code == 200
+
+    # Повторная отмена -> 409
+    res_repeat = client_for(world["irina"]).post(f"/api/events/{event.id}/cancel")
+    assert res_repeat.status_code == 409
+    assert "Нельзя отменить мероприятие со статусом «cancelled»" in res_repeat.json()["detail"]
+
+
+def test_cancelled_event_frees_room(client_for, world, make_event):
+    event = make_event(club=world["it"], room=world["small"], status="published")
+
+    payload = {
+        "title": "Новое мероприятие",
+        "club_id": world["chess"].id,
+        "room_id": world["small"].id,
+        "starts_at": event.starts_at.isoformat(),
+        "ends_at": event.ends_at.isoformat(),
+        "capacity": 2,
+    }
+
+    # Пока мероприятие активно — аудитория занята (409)
+    res_busy = client_for(world["gleb"]).post("/api/events", json=payload)
+    assert res_busy.status_code == 409
+
+    # Организатор отменяет первое мероприятие
+    client_for(world["irina"]).post(f"/api/events/{event.id}/cancel")
+
+    # Теперь в этой же аудитории на это же время можно создать новое мероприятие (201)
+    res_free = client_for(world["gleb"]).post("/api/events", json=payload)
+    assert res_free.status_code == 201
 

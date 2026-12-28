@@ -11,6 +11,7 @@ from starlette.responses import RedirectResponse
 from wtforms import SelectField
 
 from app.db import SessionLocal, engine
+from app.domain_events import EventRescheduled, SeatsChanged
 from app.models import AuthSession, Club, Event, Registration, Room, User, OutboxMessage
 from app.security import SESSION_TTL, new_session_token, token_digest, verify_password
 from app.services.events import EventService
@@ -76,7 +77,7 @@ class AdminAuth(AuthenticationBackend):
                 select(AuthSession).where(
                     AuthSession.token_hash == token_digest(token),
                     AuthSession.expires_at > datetime.now(timezone.utc),
-                    )
+                )
             ).first()
             return auth is not None and auth.user.is_active and auth.user.role == "admin"
 
@@ -118,20 +119,27 @@ class EventAdmin(ModelView, model=Event):
             "capacity": data["capacity"],
         }
         with SessionLocal() as session:
-            EventService(UnitOfWork(session)).check_rules(fields, event_id=None if is_created else model.id)
+            uow = UnitOfWork(session)
+            EventService(uow).check_rules(fields, event_id=None if is_created else model.id)
+            if not is_created:
+                # Если перенесли время мероприятия
+                if (model.starts_at, model.ends_at) != (data["starts_at"], data["ends_at"]):
+                    uow.record(EventRescheduled(model.id, data["starts_at"], data["ends_at"]))
+                # Если изменили вместимость
+                if model.capacity != data["capacity"]:
+                    uow.record(SeatsChanged(model.id))
+                uow.commit()
 
     async def _set_status(self, request: Request, new_status: str) -> RedirectResponse:
         pks = [pk for pk in request.query_params.get("pks", "").split(",") if pk]
         with SessionLocal() as session:
+            service = EventService(UnitOfWork(session))
             for pk in pks:
-                event = session.get(Event, int(pk))
-                if event is not None and event.status == "pending":
-                    event.status = new_status
-                    audit_log.info(
-                        "audit action=%s identity=event pk=%s user_id=%s",
-                        new_status, pk, get_current_user_id(request),
-                    )
-            session.commit()
+                service.moderate(int(pk), new_status)
+                audit_log.info(
+                    "audit action=%s identity=event pk=%s user_id=%s",
+                    new_status, pk, get_current_user_id(request),
+                )
         return RedirectResponse(request.url_for("admin:list", identity=self.identity), status_code=302)
 
     @action(name="publish", label="Опубликовать", confirmation_message="Опубликовать выбранные мероприятия?")
@@ -180,15 +188,23 @@ class RegistrationAdmin(ModelView, model=Registration):
     can_edit = False
     column_list = [Registration.id, Registration.event, Registration.user, Registration.status, Registration.created_at]
 
+
 class OutboxAdmin(ModelView, model=OutboxMessage):
     name = "Исходящее"
     name_plural = "Исходящие"
     icon = "fa-solid fa-envelope"
     can_create = False
     can_edit = False
-    column_list = [OutboxMessage.id, OutboxMessage.recipient, OutboxMessage.subject,
-                   OutboxMessage.attempts, OutboxMessage.sent_at, OutboxMessage.last_error]
+    column_list = [
+        OutboxMessage.id,
+        OutboxMessage.recipient,
+        OutboxMessage.subject,
+        OutboxMessage.attempts,
+        OutboxMessage.sent_at,
+        OutboxMessage.last_error,
+    ]
     column_default_sort = [(OutboxMessage.id, True)]
+
 
 def setup_admin(app: FastAPI) -> Admin:
     admin = Admin(
@@ -198,6 +214,6 @@ def setup_admin(app: FastAPI) -> Admin:
         authentication_backend=AdminAuth(secret_key=SECRET_KEY),
         audit_backend=LoggingAuditBackend(),
     )
-    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin):
+    for view in (EventAdmin, ClubAdmin, RoomAdmin, UserAdmin, RegistrationAdmin, OutboxAdmin):
         admin.add_view(view)
     return admin
